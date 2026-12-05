@@ -98,9 +98,12 @@
   const nextPaint = () => new Promise((resolve) => window.requestAnimationFrame(() => window.requestAnimationFrame(resolve)))
   // A scene's files (live.js with three.js, and the figures' models, megabytes) come down once the
   // page is idle (it has loaded, and the browser has a moment, or two seconds have gone by) and its
-  // section is near the screen (within 200 px of it), or at once if it loads early: the crew does, so
-  // it is drawn and ready by the time the page is scrolled to it. Until then, and where they never
-  // come, the scene's still picture stands in, and the page needs none of them.
+  // section is near the screen (within 200 px of it), or at once if it loads early: on a wide screen
+  // the crew does, so it is drawn and ready by the time the page is scrolled to it. On a phone
+  // (narrow) nothing loads early: the crew comes down as it nears the screen, and the cord's figure
+  // after it, from the same files, so a phone that never scrolls there fetches no model. Until then,
+  // and where they never come, the scene's still picture stands in, and the page needs none of them.
+  const narrow = window.matchMedia('(max-width: 760px)').matches
   const pageLoaded = new Promise((resolve) => {
     if (document.readyState === 'complete') resolve()
     else window.addEventListener('load', () => resolve(), { once: true })
@@ -112,15 +115,16 @@
   // The live scenes in the order they come: the crew, then the cord's figure. They make their WebGL
   // contexts and ready their shaders one at a time, each once the one before it has drawn (its
   // load()) and the page is idle again: of those near the screen then, the first in this order, and
-  // when none is, the first that loads early. So the cord's figure, on the first screen, still comes
-  // before the crew further down.
+  // when none is, the first that loads early. So on a wide screen the cord's figure, on the first
+  // screen, still comes before the crew further down.
   const liveScenes = []
   let mounting = false
   function nextScene() {
     if (mounting) return
     mounting = true
     pageLoaded.then(idle).then(() => {
-      const scene = liveScenes.find((each) => each.near && !each.started) ?? liveScenes.find((each) => each.early && !each.started)
+      const free = (each) => !each.started && !(each.after && !each.after.started)
+      const scene = liveScenes.find((each) => each.near && free(each)) ?? liveScenes.find((each) => each.early && free(each))
       if (!scene) { mounting = false; return }
       scene.started = true
       scene.watch?.disconnect()
@@ -131,18 +135,20 @@
   // page is idle if it loads `early` (mount), or whose picture stays if they don't (failed). Near is
   // where it is then: a page opened further down, which the browser scrolls to after its first look,
   // doesn't count the first screen's scenes as near. Unless `wanted`, its picture stays and nothing
-  // is asked for.
-  function liveScene(box, mount, failed, { wanted = true, early = false } = {}) {
-    if (!wanted) { failed(); return }
-    const scene = { near: !('IntersectionObserver' in window), early, started: false, mount, failed, watch: null }
+  // is asked for. With `after` (another scene), it waits until that one has started. `margin` is how
+  // near is near. Returns the scene, if it is wanted.
+  function liveScene(box, mount, failed, { wanted = true, early = false, after = null, margin = '200px 0px' } = {}) {
+    if (!wanted) { failed(); return null }
+    const scene = { near: !('IntersectionObserver' in window), early, after, started: false, mount, failed, watch: null }
     liveScenes.push(scene)
     if (early) nextScene()
-    if (scene.near) { nextScene(); return }
+    if (scene.near) { nextScene(); return scene }
     scene.watch = new IntersectionObserver((entries) => {
       scene.near = entries.at(-1).isIntersecting
       if (scene.near) nextScene()
-    }, { rootMargin: '200px 0px' })
+    }, { rootMargin: margin })
     scene.watch.observe(box)
+    return scene
   }
 
   // Draw a stage only while it can be seen, and size its canvas to it.
@@ -289,8 +295,9 @@
       else { scene.talk(TALK, { delay: 0.3, loops: 1 }); showSayStatus('playing') }
     })
   }
-  // It loads early, so the crew is ready, not still loading, when the page is scrolled to it.
-  liveScene(crewBox, mountCrew, () => crewBox.classList.add('still'), { wanted: !thrifty && !reduced, early: true })
+  // On a wide screen it loads early, so the crew is ready, not still loading, when the page is
+  // scrolled to it; on a phone, from a screen away.
+  const crewScene = liveScene(crewBox, mountCrew, () => crewBox.classList.add('still'), { wanted: !thrifty && !reduced, early: !narrow, margin: narrow ? '600px 0px' : '200px 0px' })
 
   /* ================================================================ The lamp's pull cord */
 
@@ -635,9 +642,10 @@
     cord.classList.add('live')
   }
   const dropIn = () => { ready = true; wakeCord() }
-  // Once the cord is near the screen and the page idle, after the crew if it is near too; as the
-  // crew's, never on a thrifty connection or in reduced motion.
-  liveScene(cord, () => mountCord().then(dropIn), dropIn, { wanted: !thrifty && !reduced })
+  // Once the cord is near the screen and the page idle, after the crew if it is near too; on a
+  // phone, only once the crew has started, so its model comes down with the crew's. As the crew's,
+  // never on a thrifty connection or in reduced motion.
+  liveScene(cord, () => mountCord().then(dropIn), dropIn, { wanted: !thrifty && !reduced, after: narrow ? crewScene : null })
   window.setTimeout(dropIn, 6000)
   if (reduced) hang = hangTarget()
   paintCord(0)
